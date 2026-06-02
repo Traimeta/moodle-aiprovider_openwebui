@@ -34,6 +34,62 @@ class process_generate_text extends abstract_processor {
         return $this->provider->actionconfig[$this->action::class]['settings']['systeminstruction'];
     }
 
+    /**
+     * Per-user model dispatch (Traimeta extension, not in upstream).
+     *
+     * Looks up provider config field `userdispatch` (a JSON map of
+     * Moodle username → OWUI model id). If the calling Moodle user
+     * has an entry, return their mapped model; else fall back to the
+     * configured site-level model.
+     *
+     * Enables per-teacher RAG routing in multi-teacher Moodle:
+     * teacher Alice's aicoursecreator calls land on her Workspace Model
+     * (with HER Knowledge attached); teacher Bob's land on his.
+     *
+     * Set the dispatch map via Moodle DB (or via provision-teacher.py):
+     *   UPDATE mdl_ai_providers
+     *   SET    config = JSON_SET(config, '$.userdispatch',
+     *                            '{"alice":"alice-rag-coach","bob":"bob-rag-coach"}')
+     *   WHERE  classname LIKE '%aiprovider_openwebui%';
+     *
+     * Only generate_text is patched (this class). Image/explain/summarise
+     * actions inherit the unmodified abstract_processor::get_model().
+     */
+    #[\Override]
+    protected function get_model(): string {
+        $userid = $this->action->get_configuration('userid');
+        if ($userid) {
+            $usermodel = $this->resolve_user_model((int) $userid);
+            if (!empty($usermodel)) {
+                return $usermodel;
+            }
+        }
+        return parent::get_model();
+    }
+
+    /**
+     * Resolve per-user model from provider config's userdispatch map.
+     *
+     * @param int $userid The calling Moodle user's ID.
+     * @return string|null The mapped model id, or null if not configured.
+     */
+    private function resolve_user_model(int $userid): ?string {
+        global $DB;
+        $userdispatch = $this->provider->config['userdispatch'] ?? null;
+        if (empty($userdispatch)) {
+            return null;
+        }
+        $map = is_string($userdispatch) ? json_decode($userdispatch, true) : $userdispatch;
+        if (!is_array($map)) {
+            return null;
+        }
+        $username = $DB->get_field('user', 'username', ['id' => $userid]);
+        if (empty($username) || !isset($map[$username])) {
+            return null;
+        }
+        return $map[$username];
+    }
+
     #[\Override]
     protected function create_request_object(string $userid): RequestInterface {
         // Create the user object.
